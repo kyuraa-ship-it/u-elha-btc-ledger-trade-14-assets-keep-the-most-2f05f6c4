@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""BTC Ledger bot (btc-ledger/v3): breadth-regime momentum rotation vs BTC.
+"""BTC Ledger bot (btc-ledger/v4): breadth-regime momentum rotation vs BTC.
 
 Reads one JSON candle line per asset on stdin (ETH, SOL, RAY per 15m step,
 prices in pBTC per unit), answers exactly one JSON decision per line.
@@ -17,12 +17,23 @@ concentrated momentum only when the market confirms it, and caps drawdown:
     (24-bar high, 12-bar return > 1.5%) and pyramid to ~100% once the
     probe gains 0.2%, its 6-bar return exceeds 0.5%, or the regime
     confirms. Pyramid size is capped by the available BTC balance so
-    the order always fills.
+    the order always fills. A probe on an asset exited fewer than 32
+    steps ago must additionally show a 24-bar return above 1.5%: the
+    first bounce after a momentum-collapse exit is usually a dead-cat
+    bounce inside a decaying leg, and re-entering it at probe size
+    bleeds the drawdown budget the score grants.
   - Exits: trailing stop 2.6% from the peak close since entry, tightening
     to 0.8% after an 8% gain; close below EMA48; 12-bar momentum collapse;
-    stalled-trade exit. Once a position's peak gain reaches 4%, the
-    momentum-collapse and stall exits are disabled and only the trailing
-    stop, EMA48 break and maximum hold remain (winners run). Rotation to
+    stalled-trade exit. A full position that has proven at least a 1%
+    peak gain but not yet a 4% winner gain also exits when it is still
+    profitable, has retraced at least 1% from its peak close, and closes
+    below EMA12: a leg whose fast trend breaks after a real retrace banks
+    its remaining gain instead of giving it back into the drawdown term
+    of the score. Losing positions keep the slower exits, so the fast
+    trend break cannot whipsaw a position out at a loss. Once a position's
+    peak gain reaches 4%, the momentum-collapse and stall exits are
+    disabled and only the trailing stop, EMA48 break and maximum hold
+    remain (winners run). Rotation to
     a challenger whose fresh momentum beats the held asset by 1.0% fires
     only while the next-step re-entry is still permitted (rotation sells
     now to buy next step; near the entry cutoff it would strand the bot
@@ -75,6 +86,10 @@ BYPASS_HI48 = 0.99
 R96_PROBE_MIN = -0.010
 R12_EXIT = -0.010
 PROBE_FAST_EXIT = -0.005
+EMA12_EXIT_MIN_PEAK = 0.010
+EMA12_EXIT_TRAIL = 0.010
+REENTRY_GUARD_STEPS = 32
+REENTRY_R24 = 0.015
 
 
 def value(qty, price):
@@ -217,11 +232,17 @@ class Strategy:
                       and info[a]["ef"] > info[a]["es"])
         return breadth >= BREADTH_N
 
-    @staticmethod
-    def probe_ok(i):
+    def probe_ok(self, i, asset=None):
         ema_ok = i["ef"] > i["es"] or i["close"] >= i["hi48"] * BYPASS_HI48
+        r24_gate = PROBE_R24
+        if (asset is not None
+                and self.bot.step - self.bot.last_exit[asset]
+                < REENTRY_GUARD_STEPS):
+            # Re-entry guard: shortly after an exit, a probe on the same
+            # asset needs a re-established 24-bar trend, not just a bounce.
+            r24_gate = max(r24_gate, REENTRY_R24)
         return (i["close"] >= i["hi24"] * PROBE_PROX24
-                and i["r24"] is not None and i["r24"] > PROBE_R24
+                and i["r24"] is not None and i["r24"] > r24_gate
                 and i["r12"] is not None and i["r12"] > PROBE_R12
                 and ema_ok and i["close"] > i["es"]
                 and i["r96"] is not None and i["r96"] > R96_PROBE_MIN)
@@ -348,8 +369,17 @@ class Strategy:
                     # short-term momentum dips no longer shake it out.
                     stall = False
                     r12_exit = False
+                # Profit-protection exit: a proven-but-not-winning leg
+                # (peak gain 1-4%) that is still profitable, has retraced
+                # at least 1% from its peak close and closes below EMA12
+                # has lost its fast trend; bank the remaining gain rather
+                # than giving it back into the score's drawdown term.
+                ema12_exit = (EMA12_EXIT_MIN_PEAK <= gain < WINNER_RUN_GAIN
+                              and gain_now > 0
+                              and trail <= -EMA12_EXIT_TRAIL
+                              and xs[-1] < ind["ef"])
                 exit_now = (trail <= -st or xs[-1] < ind["es"]
-                            or r12_exit
+                            or r12_exit or ema12_exit
                             or age >= MAX_HOLD or stall)
             else:
                 exit_now = (trail <= -PROBE_STOP or xs[-1] < ind["es"]
@@ -421,11 +451,11 @@ class Strategy:
                         return hold
                     return self._enter(asset, TARGET_PCT, True)
             return hold
-        cands = [a for a in info if self.probe_ok(info[a])]
+        cands = [a for a in info if self.probe_ok(info[a], a)]
         if cands:
             best = max(cands, key=lambda a: info[a]["fresh"])
             if best == asset:
-                if any(self.probe_ok(info[b])
+                if any(self.probe_ok(info[b], b)
                        and info[b]["fresh"] > ind["fresh"] for b in later):
                     return hold
                 return self._enter(asset, PROBE_SIZE, False)

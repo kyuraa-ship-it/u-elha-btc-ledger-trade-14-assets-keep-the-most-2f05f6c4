@@ -80,10 +80,11 @@ Measured by driving `main.py` line by line through a harness-faithful
 replica (fills at next opens before each step's first line, equity
 marked per line, score `floor(F * worst equity/peak ratio)`):
 
-- Final bot: score 1.115433, final BTC 1.142841, worst drawdown 2.40%,
-  7 filled trades. Two runs produce identical decisions; the bot also
-  matches an independent step-level replica of the same strategy to the
-  sixth decimal.
+- Final bot (v4): score 1.119455, final BTC 1.146961, worst drawdown
+  2.40%, 7 filled trades. Two runs produce identical decisions; the bot
+  also matches an independent step-level replica of the same strategy
+  to the sixth decimal. (v3 scored 1.115433; see the round-3 section
+  below for the revision and its measurements.)
 - Trades: RAY probe 116→141 (+0.4%), RAY momentum 228→251 (+8.6%
   blended probe-plus-pyramid entry, exit on the tightened trailing
   stop), SOL dip-buy 254→end of window (+4.6%, held through a 12-bar
@@ -172,3 +173,55 @@ window and were not imitated):
   2.06%, just above the 2.0% gate, so raising the gate removes that
   leg. The 2.0% gate is kept and the cliff disclosed; the 1.8%
   neighbor is identical (1.1154).
+
+## Round-3 revision (v4): profit-protection exit + re-entry guard
+
+The weakest warmup segment of v3 was steps 96–192 (0.9861). Diagnosis:
+the RAY probe leg (entered step 116, pyramided to 100% at 117) peaked
+at a +2.45% gain around step 129, then decayed for twelve steps until
+the 12-bar momentum-collapse exit fired at step 141. Equity gave back
+1.76% from its segment peak (1.0217 → 1.0037) while the leg netted
+only +0.3% — a mediocre leg paying full-size drawdown into the
+`(1 − D)` term. Two generic fixes, neither fitted to leg timings:
+
+- **Profit-protection EMA12 exit.** A full (non-dip) position whose
+  peak gain is between 1% and 4% (proven, but not yet a winner-run
+  leg), that is still profitable, has retraced at least 1% from its
+  peak close, and closes below EMA12 exits immediately. The retrace
+  and still-profitable conditions matter: an unconfirmed EMA12 break
+  (no retrace requirement) scored worse on 200 synthetic
+  regime-switching windows (mean −0.0025 vs v3, win rate 19.5%),
+  while the retrace-confirmed version is synthetic-neutral to
+  positive (mean +0.0002, win 11.5% vs lose 4.5%) and identical on
+  the practice window. Losing positions keep the slower exits
+  (trailing stop, EMA48, 12-bar collapse), so the fast trend break
+  cannot whipsaw a position out at a loss; winner-run legs (peak
+  gain ≥4%) are exempt.
+- **Re-entry guard.** A probe on an asset exited fewer than 32 steps
+  ago must show a 24-bar return above 1.5% (instead of 0.4%). With
+  the faster exit alone, the bot re-entered RAY's dead-cat bounce at
+  step 149 (12-bar return 1.52%, 24-bar return only 0.67%), lost
+  ~2.5% at full size and tripped the drawdown breaker, forfeiting
+  the entire third segment (score 0.9468). The guard blocks exactly
+  that shape — a bounce without a re-established trend — while
+  leaving genuine continuations (24-bar return above 1.5%) free.
+
+Measured (same replica, driver-verified, two identical runs):
+practice **1.119455** (F 1.146961, DD 2.40%, 7 trades; RAY leg now
+exits at step 131), mirror **0.981231** (unchanged), warmup segments
+[1.0000, **0.9932**, 1.1146] — segment-min improves from 0.9861 to
+0.9932 and the third segment is untouched, so the change tuned on
+the weak segment validates out-of-segment. Jitter ±0.15% (seeds
+r2/r3/r4): 1.1174 / 1.0306 / 1.1085 vs v3's 1.1134 / 1.0376 /
+1.1068; jitter ±0.5%: 0.9352 vs 0.9263. Plateau: 19 of 20 one-step
+neighbors (new and inherited parameters) within ±0.003 of 1.1195
+with mirror ≥0.9808 and segment-min ≥0.9897; the sole exception
+remains the disclosed dip-gate cliff at 2.2% (1.0896). Rejected
+after measurement this round: tighter mid-gain trailing stops
+(1.2% trail at ≥2% peak gain: 0.9434 — early exit cascades into a
+breaker-tripping re-entry), shorter winning-exit cooldowns
+(≤8 steps: 0.9400, same cascade), staged pyramids (75% first stage:
+1.1086), faster 12-bar exits alone (−0.7%: 1.1160, kept out — the
+EMA12 profit-protection exit subsumes it with better synthetic
+behavior), and dip-exit retuning (no effect — dip positions upgrade
+to momentum before dip exits bind).
