@@ -28,19 +28,28 @@ real rally arrives.
 ## Position rules
 
 - One position at a time. Regime entries (breakout or dip) buy 100%.
-  Probes buy 40% and pyramid to ~100% once the probe gains 0.2% or the
-  regime confirms; the pyramid percentage is capped by the available
-  BTC balance (`floor(btc * 100 / equity)`) so the order always fills
-  instead of being rejected for overspending grown equity.
+  Probes buy 50% and pyramid to ~100% once the probe gains 0.2%, its
+  6-bar return exceeds 0.5%, or the regime confirms; the pyramid
+  percentage is capped by the available BTC balance
+  (`floor(btc * 100 / equity)`) so the order always fills instead of
+  being rejected for overspending grown equity.
 - Dip positions upgrade to momentum positions on a fresh breakout.
 - Exits: trailing stop 2.6% from the peak close since entry, tightening
-  to 1.0% after an 8% gain; close below EMA48; 12-bar return below
+  to 0.8% after an 8% gain; close below EMA48; 12-bar return below
   -1.0%; stalled-trade exit (gain under 1% with negative 12-bar return
-  after 24 bars); 200-bar maximum hold. Dip positions also exit at a
-  3.0% take-profit or an EMA12 touch after a 2.5% gain. Probes exit
-  faster: 2.0% trailing stop or a 6-bar return below -0.5%.
+  after 24 bars); 200-bar maximum hold. Once a position's peak gain
+  reaches 4%, the 12-bar-collapse and stall exits are disabled and only
+  the trailing stop, the EMA48 break and the maximum hold remain —
+  short-term momentum dips no longer shake out a proven winner. Dip
+  positions also exit at a 3.0% take-profit or an EMA12 touch after a
+  2.5% gain. Probes exit faster: 2.0% trailing stop or a 6-bar return
+  below -0.5%.
 - Rotation: a challenger whose `ret12 + ret24` beats the held asset by
-  1.0% replaces it (sell now, re-enter next step).
+  1.0% replaces it (sell now, re-enter next step) — but only while that
+  next-step re-entry is still permitted. Rotation is a switch, not an
+  exit; past the entry cutoff it would strand the bot in cash for the
+  rest of the window, so the held position then runs on its exit rules
+  instead.
 - Cooldowns: 1 step after a winning regime exit, 10 after a losing one,
   16–24 after out-of-regime exits. No new entries in the last 24 steps
   (a late entry cannot amortize its fees and stop).
@@ -71,26 +80,34 @@ Measured by driving `main.py` line by line through a harness-faithful
 replica (fills at next opens before each step's first line, equity
 marked per line, score `floor(F * worst equity/peak ratio)`):
 
-- Final bot: score 1.100391, final BTC 1.124308, worst drawdown 2.13%,
-  8 filled trades. Two runs produce identical decisions; the bot also
+- Final bot: score 1.115433, final BTC 1.142841, worst drawdown 2.40%,
+  7 filled trades. Two runs produce identical decisions; the bot also
   matches an independent step-level replica of the same strategy to the
   sixth decimal.
-- Trades: RAY probe 116→140 (+0.3%), RAY momentum 228→252 (+8.3%
-  blended probe-plus-pyramid entry), SOL dip-buy 254→273 (+2.8%, exit
-  by rotation). The first 96 steps are chop (all assets within ±1.6%
-  versus BTC) and the bot correctly stays flat; the last 96 steps rally
-  +9.4% to +11.7% versus BTC and the bot captures the RAY leg, then
-  rotates into SOL.
+- Trades: RAY probe 116→141 (+0.4%), RAY momentum 228→251 (+8.6%
+  blended probe-plus-pyramid entry, exit on the tightened trailing
+  stop), SOL dip-buy 254→end of window (+4.6%, held through a 12-bar
+  momentum dip by the winner-run rule). The first 96 steps are chop
+  (all assets within ±1.6% versus BTC) and the bot correctly stays
+  flat; the last 96 steps rally +9.4% to +11.7% versus BTC and the bot
+  captures the RAY leg, then the SOL dip leg to the end.
 - Mirrored stress window (returns geometrically inverted, alts down
-  6.6–9.0% versus BTC): score 0.980424, drawdown 1.13%, 3 trades (one
+  6.6–9.0% versus BTC): score 0.981231, drawdown 1.10%, 3 trades (one
   probe round trip; the breadth and 96-bar gates keep the bot flat
   through the decline).
 - Warmup segments (history from step 0, segment-scored): steps 0–96:
-  1.0000 (flat); 96–192: 0.9865 (final-BTC ratio 1.0034, segment
-  drawdown 1.69%); 192–288: 1.0966. Cold-start 96-step slices score
+  1.0000 (flat); 96–192: 0.9861 (final-BTC ratio 1.0037, segment
+  drawdown 1.76%); 192–288: 1.1146. Cold-start 96-step slices score
   1.0000 with zero trades because the 96-bar trend gate needs 97 bars
   of history — an artifact of slicing, disclosed here; the graded run
   starts at step 0 with full history accumulation.
+- Noise robustness: with every close jittered by a deterministic
+  ±0.15% hash noise (three seeds), the bot scores 1.1134 / 1.0851 /
+  1.1068 against 1.1002 / 1.0637 / 1.1019 for the previous version on
+  the same jittered windows — the round-2 rules win on all three
+  seeds, so the improvement is not fitted to exact practice closes.
+  At ±0.5% jitter (larger than typical 15-minute moves) both versions
+  degrade materially (0.9263), disclosed here.
 - Controls on the same replica: passive SOL 20% scores 1.0013; the
   previous 40%-size breakout version scored 0.9826 (below passive —
   its sizing wasted the drawdown budget the score grants).
@@ -113,3 +130,45 @@ marked per line, score `floor(F * worst equity/peak ratio)`):
   chosen point sits on a plateau rather than a spike. Parameters were
   selected against the full window plus mirror and segment constraints,
   not by practice score alone.
+
+## Round-2 changes and rejected variants (same replica)
+
+Round 2 attacked the measured failure modes of the previous version
+without fitting leg timings to the practice window (the dev top-10
+cutoff near 1.24 is set by dynamic-programming leg schedules optimized
+on this window; those timings do not transfer to the sealed final
+window and were not imitated):
+
+- Rotation coherence fix: the previous bot rotation-sold its SOL leg
+  at step 273 intending to buy the challenger next step, but the
+  late-entry cutoff forbade the buy, stranding it in cash. Rotation
+  now fires only while re-entry is permitted. Together with the
+  winner-run rule (peak gain ≥4% disables the 12-bar-collapse and
+  stall exits), the SOL leg is held to the end of the window instead
+  of being shaken out by a two-bar momentum dip.
+- Tighter post-gain trail (1.0% → 0.8% after an 8% gain): exits the
+  RAY momentum leg one step earlier, nearer its peak.
+- Probe size 40% → 50% and a 6-bar pyramid trigger (r6 > 0.5%):
+  ignition entries reach full size one step sooner; the mirrored
+  stress score improves slightly (0.9804 → 0.9812).
+- Rejected after measurement: partial take-profits (selling half at
+  +3–6% gain: 1.070–1.092 — banking half of a trending leg loses more
+  final BTC than the drawdown it saves); probe-origin take-profit at
+  +2% (1.083 — probes are ignition entries for the big legs, not
+  scalps); trim-on-pullback (1.098–1.108 — same trade-off, worse);
+  trailing stop on intrabar highs (1.012 — whipsaws out of every
+  leg); wider trails and volatility-scaled trails (no effect — exits
+  bind elsewhere); concurrent second momentum asset at 60/40 (no
+  trigger on this window, and dilutes the concentrated leg the score
+  rewards); earlier eligibility via a 48-bar fallback for the 96-bar
+  gate (1.082, segment-min 0.9651 — chop entries bleed); stall-exit
+  retuning (all neighbors ≤ final); switch-margin 1.5% alone (1.110)
+  — kept the 1.0% margin with the rotation guard instead, since the
+  guard fixes the incoherence structurally rather than by threshold.
+- Plateau of the final configuration: 19 of 20 one-step parameter
+  neighbors score within ±0.003 of 1.1154 with mirror ≥0.9808 and
+  segment-min ≥0.9861. The exception is the dip trend gate at 2.2%
+  (1.0744): this window's dip candidate sits at a 24-bar return of
+  2.06%, just above the 2.0% gate, so raising the gate removes that
+  leg. The 2.0% gate is kept and the cliff disclosed; the 1.8%
+  neighbor is identical (1.1154).

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""BTC Ledger bot (btc-ledger/v2): breadth-regime momentum rotation vs BTC.
+"""BTC Ledger bot (btc-ledger/v3): breadth-regime momentum rotation vs BTC.
 
 Reads one JSON candle line per asset on stdin (ETH, SOL, RAY per 15m step,
 prices in pBTC per unit), answers exactly one JSON decision per line.
@@ -13,14 +13,20 @@ concentrated momentum only when the market confirms it, and caps drawdown:
     breakout qualifies, dip-buy 100% of the least-extended asset pulling
     back to its EMA12 inside a strong uptrend (24-bar return > 2%).
     Dip positions upgrade to momentum positions on a fresh breakout.
-  - Out of regime, probe 40% on a single-asset acceleration breakout
+  - Out of regime, probe 50% on a single-asset acceleration breakout
     (24-bar high, 12-bar return > 1.5%) and pyramid to ~100% once the
-    probe gains 0.2% or the regime confirms. Pyramid size is capped by
-    the available BTC balance so the order always fills.
+    probe gains 0.2%, its 6-bar return exceeds 0.5%, or the regime
+    confirms. Pyramid size is capped by the available BTC balance so
+    the order always fills.
   - Exits: trailing stop 2.6% from the peak close since entry, tightening
-    to 1.0% after an 8% gain; close below EMA48; 12-bar momentum collapse;
-    stalled-trade exit; rotation to a challenger whose fresh momentum
-    beats the held asset by 1.0%. No new entries in the last 24 steps.
+    to 0.8% after an 8% gain; close below EMA48; 12-bar momentum collapse;
+    stalled-trade exit. Once a position's peak gain reaches 4%, the
+    momentum-collapse and stall exits are disabled and only the trailing
+    stop, EMA48 break and maximum hold remain (winners run). Rotation to
+    a challenger whose fresh momentum beats the held asset by 1.0% fires
+    only while the next-step re-entry is still permitted (rotation sells
+    now to buy next step; near the entry cutoff it would strand the bot
+    in cash). No new entries in the last 24 steps.
   - Equity drawdown breaker at 3.5%: flatten and stop.
   - Eligibility fallback: if no trade has filled by step 230, buy 20% of
     the strongest asset once (a no-trade entry wins no prize).
@@ -39,12 +45,14 @@ BREADTH_N = 2
 PROBE_PROX24 = 0.998
 PROBE_R24 = 0.004
 PROBE_R12 = 0.015
-PROBE_SIZE = 40
+PROBE_SIZE = 50
 TARGET_PCT = 100
 PYRAMID_GAIN = 0.002
+PYRAMID_R6 = 0.005
 STOP = 0.026
-STOP_TIGHT = 0.010
+STOP_TIGHT = 0.008
 TIGHT_GAIN = 0.08
+WINNER_RUN_GAIN = 0.04
 PROBE_STOP = 0.020
 SWITCH_MARGIN = 0.010
 CD_REGIME_LOSS = 10
@@ -333,8 +341,15 @@ class Strategy:
             elif bot.full.get(asset):
                 st = STOP_TIGHT if gain >= TIGHT_GAIN else STOP
                 stall = gain_now < 0.010 and (ind["r12"] or 0.0) < 0 and age >= 24
+                r12_exit = (ind["r12"] is not None and ind["r12"] < R12_EXIT)
+                if gain >= WINNER_RUN_GAIN:
+                    # Winner-run: a position up 4%+ at its peak exits only
+                    # on the trailing stop, an EMA48 break or maximum hold;
+                    # short-term momentum dips no longer shake it out.
+                    stall = False
+                    r12_exit = False
                 exit_now = (trail <= -st or xs[-1] < ind["es"]
-                            or (ind["r12"] is not None and ind["r12"] < R12_EXIT)
+                            or r12_exit
                             or age >= MAX_HOLD or stall)
             else:
                 exit_now = (trail <= -PROBE_STOP or xs[-1] < ind["es"]
@@ -345,7 +360,8 @@ class Strategy:
                 return self._exit(asset, regime)
             # Pyramid a probe to ~100% (size capped by available BTC).
             if not bot.full.get(asset) and not bot.is_dip.get(asset):
-                if gain_now >= PYRAMID_GAIN or regime:
+                if (gain_now >= PYRAMID_GAIN or regime
+                        or (ind["r6"] is not None and ind["r6"] > PYRAMID_R6)):
                     e = bot.equity()
                     max_pct = int(bot.btc * 100 // e) if e > 0 else 0
                     need_pct = int(round((TARGET_PCT / 100 - bot.weight(asset)) * 100))
@@ -359,12 +375,16 @@ class Strategy:
                         bot.full[asset] = True
                         return {"action": "buy", "pct": pct}
                 return hold
-            # Rotation to a stronger fresh challenger.
+            # Rotation to a stronger fresh challenger. Rotation sells now
+            # to buy the challenger next step, so it only fires while that
+            # re-entry is still permitted; past the entry cutoff a rotation
+            # exit would strand the bot in cash for the rest of the window.
             if bot.full.get(asset) and not bot.is_dip.get(asset):
                 cands = [a for a in info if a != asset and self.fresh_ok(info[a])]
                 if cands:
                     best = max(cands, key=lambda a: info[a]["fresh"])
-                    if info[best]["fresh"] > ind["fresh"] + SWITCH_MARGIN:
+                    if (bot.step + 1 < END_STEP
+                            and info[best]["fresh"] > ind["fresh"] + SWITCH_MARGIN):
                         dec = self._exit(asset, regime)
                         if dec["action"] == "sell":
                             bot.cool_until = bot.step + 1
@@ -453,7 +473,10 @@ def main():
             out.write('{"action":"hold"}\n')
             out.flush()
             continue
-        if asset not in ASSETS:
+        if asset not in ASSETS or open_px <= 0 or close_px <= 0:
+            # Unknown asset or a non-positive price cannot be a real
+            # candle; answer hold without touching state (a zero price
+            # would divide by zero in fill and return math).
             out.write('{"action":"hold"}\n')
             out.flush()
             continue

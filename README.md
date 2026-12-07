@@ -8,11 +8,13 @@ A breadth-regime momentum rotation bot for the BTC Ledger bounty: it
 trades ETH, SOL and RAY quoted in BTC over 288 fifteen-minute steps,
 buying 100% of the strongest asset only when at least two of the three
 confirm an uptrend versus BTC (with dip-buy entries on pullbacks and
-40% probes that pyramid up when the regime is still forming), exiting
-on a trailing stop that tightens after large gains, rotating to
-stronger challengers, and flattening permanently if equity drawdown
-reaches 3.5% — because the score is final BTC times one minus the worst
-drawdown. See STRATEGY.md for the full design and measured results.
+50% probes that pyramid up when the regime is still forming), exiting
+on a trailing stop that tightens after large gains, letting positions
+up 4% or more run on the trailing stop alone, rotating to stronger
+challengers while re-entry is still permitted, and flattening
+permanently if equity drawdown reaches 3.5% — because the score is
+final BTC times one minus the worst drawdown. See STRATEGY.md for the
+full design and measured results.
 
 ## Run it
 
