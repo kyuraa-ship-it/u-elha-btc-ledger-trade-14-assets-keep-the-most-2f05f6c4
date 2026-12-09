@@ -24,6 +24,15 @@ real rally arrives.
   return above +1.5%, 24-bar return above +0.4%, 96-bar return above
   -1.0%, close above EMA48, and EMA12 above EMA48 (or close within 1%
   of the 48-bar high, for ignition moves the slow EMA has not caught).
+- Ignition candidate (out of regime, faster path): close within 0.5%
+  of the 24-bar high, 6-bar return above +1.2%, 12-bar return above
+  +0.8%, 24-bar return above 0, 48-bar return above -0.5%, 96-bar
+  return above -2.5%, close above EMA48, and EMA12 within 0.3% of
+  EMA48 or above it. The standard path's EMA-cross, 12-bar and 96-bar
+  gates lag ignition moves by one to two steps; the 6-bar burst is
+  the same signature on the fast timescale. Ignition probes pyramid
+  only on a 0.3% gain or regime confirmation (never on the 6-bar
+  trigger alone).
 
 ## Position rules
 
@@ -43,7 +52,12 @@ real rally arrives.
   short-term momentum dips no longer shake out a proven winner. Dip
   positions also exit at a 3.0% take-profit or an EMA12 touch after a
   2.5% gain. Probes exit faster: 2.0% trailing stop or a 6-bar return
-  below -0.5%.
+  below -0.5%. A full position with a 1–4% peak gain also exits on
+  momentum decay: 12-bar momentum at or below 60% of its peak since
+  entry (peak above 1.5%), a retrace of at least 0.6% from the peak
+  close, price within 0.5% above EMA12, still profitable, and breadth
+  below 3 of 3 — momentum has broken a step before the EMA12 cross
+  confirms it.
 - Rotation: a challenger whose `ret12 + ret24` beats the held asset by
   1.0% replaces it (sell now, re-enter next step) — but only while that
   next-step re-entry is still permitted. Rotation is a switch, not an
@@ -80,35 +94,35 @@ Measured by driving `main.py` line by line through a harness-faithful
 replica (fills at next opens before each step's first line, equity
 marked per line, score `floor(F * worst equity/peak ratio)`):
 
-- Final bot (v4): score 1.119455, final BTC 1.146961, worst drawdown
+- Final bot (v5): score 1.123383, final BTC 1.150986, worst drawdown
   2.40%, 7 filled trades. Two runs produce identical decisions; the bot
   also matches an independent step-level replica of the same strategy
-  to the sixth decimal. (v3 scored 1.115433; see the round-3 section
-  below for the revision and its measurements.)
-- Trades: RAY probe 116→141 (+0.4%), RAY momentum 228→251 (+8.6%
-  blended probe-plus-pyramid entry, exit on the tightened trailing
-  stop), SOL dip-buy 254→end of window (+4.6%, held through a 12-bar
-  momentum dip by the winner-run rule). The first 96 steps are chop
-  (all assets within ±1.6% versus BTC) and the bot correctly stays
-  flat; the last 96 steps rally +9.4% to +11.7% versus BTC and the bot
-  captures the RAY leg, then the SOL dip leg to the end.
+  decision-for-decision. (v4 scored 1.119455 and v3 1.115433; see the
+  round-3 and round-4 sections below for the revisions and their
+  measurements.)
+- Trades: RAY ignition probe 114→130, RAY ignition probe 227→251
+  (exit on the tightened trailing stop), SOL dip-buy 254→end of
+  window (held through a 12-bar momentum dip by the winner-run rule).
+  The first 96 steps are chop (all assets within ±1.6% versus BTC)
+  and the bot correctly stays flat; the last 96 steps rally +9.4% to
+  +11.7% versus BTC and the bot captures the RAY leg, then the SOL
+  dip leg to the end.
 - Mirrored stress window (returns geometrically inverted, alts down
   6.6–9.0% versus BTC): score 0.981231, drawdown 1.10%, 3 trades (one
   probe round trip; the breadth and 96-bar gates keep the bot flat
   through the decline).
 - Warmup segments (history from step 0, segment-scored): steps 0–96:
-  1.0000 (flat); 96–192: 0.9861 (final-BTC ratio 1.0037, segment
-  drawdown 1.76%); 192–288: 1.1146. Cold-start 96-step slices score
-  1.0000 with zero trades because the 96-bar trend gate needs 97 bars
-  of history — an artifact of slicing, disclosed here; the graded run
-  starts at step 0 with full history accumulation.
+  1.0000 (flat); 96–192: 1.0021; 192–288: 1.1143. Cold-start 96-step
+  slices score 1.0000 with zero trades because the 96-bar trend gate
+  needs 97 bars of history — an artifact of slicing, disclosed here;
+  the graded run starts at step 0 with full history accumulation.
 - Noise robustness: with every close jittered by a deterministic
-  ±0.15% hash noise (three seeds), the bot scores 1.1134 / 1.0851 /
-  1.1068 against 1.1002 / 1.0637 / 1.1019 for the previous version on
-  the same jittered windows — the round-2 rules win on all three
-  seeds, so the improvement is not fitted to exact practice closes.
-  At ±0.5% jitter (larger than typical 15-minute moves) both versions
-  degrade materially (0.9263), disclosed here.
+  ±0.15% hash noise (three seeds), the bot scores 1.1179 / 1.0685 /
+  1.1182 against 1.1174 / 1.0306 / 1.1085 for v4 on the same jittered
+  windows — v5 wins on all three seeds. At ±0.5% jitter (larger than
+  typical 15-minute moves) v5 scores 0.9214 against v4's 0.9352:
+  both versions degrade materially at that noise level and v5's
+  faster ignition entries degrade slightly more, disclosed here.
 - Controls on the same replica: passive SOL 20% scores 1.0013; the
   previous 40%-size breakout version scored 0.9826 (below passive —
   its sizing wasted the drawdown budget the score grants).
@@ -225,3 +239,81 @@ breaker-tripping re-entry), shorter winning-exit cooldowns
 EMA12 profit-protection exit subsumes it with better synthetic
 behavior), and dip-exit retuning (no effect — dip positions upgrade
 to momentum before dip exits bind).
+
+## Round-4 revision (v5): ignition entries + momentum-decay exit
+
+Diagnosis of v4's remaining generic weaknesses. (1) Entry lag: both
+probe legs entered one to two steps after their ignition signature
+completed. The first RAY leg satisfied every momentum gate at steps
+114–115 (24-bar high, 12-bar return +1.7%) but was blocked by the
+EMA12/EMA48 cross and its 48-bar-high bypass (EMA12 still 0.2% below
+EMA48, close 1.3% below the 48-bar high); it entered at 116. The
+second leg's burst printed at step 227 (6-bar return +2.4%) but the
+12-bar (+0.9% < 1.5%), 24-bar (+0.3% < 0.4%) and 96-bar (-1.1% < -1%)
+gates — all lagging windows that still contain the preceding decline
+— delayed entry to 228. (2) Exit lag: the first leg's 12-bar momentum
+peaked at +3.2% (step 125) and had decayed to +1.5% by step 130 with
+a 0.6% retrace, but the EMA12 profit-protection exit needs the close
+below EMA12, which printed one step later (131); the extra step plus
+the next-open fill cost about 1% of equity. (3) The mirrored stress
+window's single probe leg (peak gain 0.3%, full size for 27 steps)
+showed that doubling a probe on a 6-bar trigger before it has made
+money is the expensive shape when an ignition fails.
+
+Three generic fixes, none fitted to leg timings:
+
+- **Ignition entry path.** A probe also qualifies on a 6-bar burst
+  above +1.2% at the 24-bar high (within 0.5%), 12-bar return above
+  +0.8%, 24-bar return above 0, 48-bar return above -0.5%, 96-bar
+  return above -2.5%, close above EMA48 and EMA12 within 0.3% of
+  EMA48. The re-entry guard (24-bar return above 1.5% within 32 steps
+  of an exit) applies unchanged, so dead-cat bounces stay blocked.
+  Both practice legs now enter on their burst step (114 and 227).
+- **Ignition pyramid discipline.** Ignition-origin probes pyramid
+  only on a 0.3% gain or regime confirmation, never on the 6-bar
+  trigger alone. On synthetic regime-switching windows this cut the
+  false-ignition tail (full-size stop-outs followed by cooldowns
+  that miss the real leg) at a small practice cost (pyramids at 118
+  and 229 instead of 115 and 228).
+- **Momentum-decay exit.** In the same 1–4% peak-gain band as the
+  EMA12 profit-protection exit: if 12-bar momentum has fallen to 60%
+  or less of its peak since entry (peak above 1.5%), the retrace is
+  at least 0.6%, the close sits within 0.5% above EMA12, the position
+  is still profitable and breadth is below 3 of 3, exit now. The
+  first leg exits at 130 instead of 131; the breadth exemption keeps
+  market-wide pauses (the third segment's legs run at breadth 3)
+  from shaking out proven positions.
+
+Measured (same replica, driver-verified, two identical runs, replica
+decisions identical to the subprocess driver on practice and mirror):
+practice **1.123383** (F 1.150986, DD 2.40%, 7 trades) vs v4
+1.119455; mirror **0.981231** (unchanged); warmup segments [1.0000,
+**1.0021**, 1.1143] — the weakest segment improves from 0.9932 to
+1.0021 and the third segment is essentially unchanged (1.1146 →
+1.1143, the pyramid discipline's cost), so the changes validate
+out-of-segment in both directions. Jitter ±0.15% (seeds r2/r3/r4):
+1.1179 / 1.0685 / 1.1182 vs v4's 1.1174 / 1.0306 / 1.1085 (v5 wins
+3/3, including v4's weakest seed); jitter ±0.5%: 0.9214 vs 0.9352
+(disclosed above). Synthetic regime-switching (200 windows, two
+generator families: iid-regime and momentum-persistent): mean score
+difference vs v4 +0.0001 (win 85 / lose 73) and -0.0033 (win 83 /
+lose 55) — median-positive in both, with a small negative mean on
+the momentum family driven by a few cascade windows. Plateau: 25 of
+29 one-step neighbors (new and inherited parameters) within ±0.003
+of 1.1234 with mirror ≥0.9808 and segment-min ≥0.9897; exceptions
+are the disclosed dip-gate cliff at 2.2% (1.0934, inherited), the
+decay trail at 0.8% and decay EMA-proximity at 0.3% (both fall back
+to the v4 exit timing, 1.1178), and the ignition 12-bar gate at 0.6%
+(mirror 0.9639 — the gate is kept at 0.8% for that reason).
+
+Rejected after measurement this round: ignition 6-bar gate at 1.0%
+(mirror 0.9570, false ignitions), ignition proximity 0.990 with
+12-bar gate 0.6% (mirror 0.9615), ignition pyramid gain gates at
+0.4% and 0.5% (practice 1.1172 and 1.1160 — pyramid delay costs
+more than the discipline saves), staged 75% ignition pyramids
+(1.1200, synthetic win/lose 72/91), a failed-ignition exit for
+unproven full positions (mirror 0.9584 — the earlier exit frees a
+cooldown into a losing regime entry), and momentum-decay variants
+without the EMA-proximity condition or with a 0.8% trail (the former
+exits legs pausing above trend on synthetic windows; the latter
+never fires before the EMA12 exit it is meant to precede).

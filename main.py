@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""BTC Ledger bot (btc-ledger/v4): breadth-regime momentum rotation vs BTC.
+"""BTC Ledger bot (btc-ledger/v5): breadth-regime momentum rotation vs BTC.
 
 Reads one JSON candle line per asset on stdin (ETH, SOL, RAY per 15m step,
 prices in pBTC per unit), answers exactly one JSON decision per line.
@@ -21,7 +21,17 @@ concentrated momentum only when the market confirms it, and caps drawdown:
     steps ago must additionally show a 24-bar return above 1.5%: the
     first bounce after a momentum-collapse exit is usually a dead-cat
     bounce inside a decaying leg, and re-entering it at probe size
-    bleeds the drawdown budget the score grants.
+    bleeds the drawdown budget the score grants. A second, faster
+    ignition path also probes: a 6-bar acceleration burst above 1.2%
+    at the 24-bar high with price above EMA48, the fast EMA within
+    0.3% of the slow one and the 48/96-bar trends not deeply negative
+    is the same ignition signature measured on the fast timescale,
+    while the standard path's EMA-cross, 12-bar and 96-bar gates lag
+    ignition moves by one to two steps and systematically pay worse
+    entries. Ignition probes pyramid more strictly — only on a 0.3%
+    gain or regime confirmation, never on the 6-bar trigger alone —
+    because a burst that has not yet made money is exactly the shape
+    of a false ignition.
   - Exits: trailing stop 2.6% from the peak close since entry, tightening
     to 0.8% after an 8% gain; close below EMA48; 12-bar momentum collapse;
     stalled-trade exit. A full position that has proven at least a 1%
@@ -30,7 +40,15 @@ concentrated momentum only when the market confirms it, and caps drawdown:
     below EMA12: a leg whose fast trend breaks after a real retrace banks
     its remaining gain instead of giving it back into the drawdown term
     of the score. Losing positions keep the slower exits, so the fast
-    trend break cannot whipsaw a position out at a loss. Once a position's
+    trend break cannot whipsaw a position out at a loss. The same
+    proven-but-not-winning band also exits one step earlier on
+    momentum decay: when the leg's 12-bar momentum has fallen to 60%
+    or less of its peak since entry (from a peak above 1.5%), price
+    has retraced at least 0.6% from its peak close and sits within
+    0.5% above EMA12, the leg's momentum has broken even though the
+    EMA12 cross itself still lags a step behind; full three-asset
+    breadth exempts the leg, since a market-wide trend pause is not
+    a leg failure. Once a position's
     peak gain reaches 4%, the momentum-collapse and stall exits are
     disabled and only the trailing stop, EMA48 break and maximum hold
     remain (winners run). Rotation to
@@ -90,6 +108,18 @@ EMA12_EXIT_MIN_PEAK = 0.010
 EMA12_EXIT_TRAIL = 0.010
 REENTRY_GUARD_STEPS = 32
 REENTRY_R24 = 0.015
+IGN_PROX24 = 0.995
+IGN_R6 = 0.012
+IGN_R12 = 0.008
+IGN_R24 = 0.0
+IGN_EF_TOL = 0.997
+IGN_R96_MIN = -0.025
+IGN_R48_MIN = -0.005
+IGN_PYRAMID_GAIN = 0.003
+DECAY_TRAIL = 0.006
+DECAY_RATIO = 0.6
+DECAY_R12_FLOOR = 0.015
+DECAY_EMA_PROX = 0.005
 
 
 def value(qty, price):
@@ -116,6 +146,8 @@ class Bot:
         self.last_exit = {a: -999 for a in ASSETS}
         self.cool_until = -1
         self.fallback_done = False
+        self.peak_r12 = {}         # peak 12-bar return since entry (held)
+        self.from_ign = {}         # position entered via the ignition path
 
     # ----- ledger mirror -----
     def equity(self):
@@ -223,29 +255,57 @@ class Strategy:
         return info
 
     @staticmethod
-    def regime_on(info):
-        breadth = sum(1 for a in info
-                      if info[a]["r48"] is not None
-                      and info[a]["r48"] > BREADTH_R48
-                      and info[a]["r24"] is not None
-                      and info[a]["r24"] > BREADTH_R24
-                      and info[a]["ef"] > info[a]["es"])
-        return breadth >= BREADTH_N
+    def breadth_count(info):
+        return sum(1 for a in info
+                   if info[a]["r48"] is not None
+                   and info[a]["r48"] > BREADTH_R48
+                   and info[a]["r24"] is not None
+                   and info[a]["r24"] > BREADTH_R24
+                   and info[a]["ef"] > info[a]["es"])
 
-    def probe_ok(self, i, asset=None):
-        ema_ok = i["ef"] > i["es"] or i["close"] >= i["hi48"] * BYPASS_HI48
-        r24_gate = PROBE_R24
+    @staticmethod
+    def regime_on(info):
+        return Strategy.breadth_count(info) >= BREADTH_N
+
+    def _r24_gate(self, asset, base):
+        gate = base
         if (asset is not None
                 and self.bot.step - self.bot.last_exit[asset]
                 < REENTRY_GUARD_STEPS):
             # Re-entry guard: shortly after an exit, a probe on the same
             # asset needs a re-established 24-bar trend, not just a bounce.
-            r24_gate = max(r24_gate, REENTRY_R24)
+            gate = max(gate, REENTRY_R24)
+        return gate
+
+    def standard_probe_ok(self, i, asset=None):
+        ema_ok = i["ef"] > i["es"] or i["close"] >= i["hi48"] * BYPASS_HI48
         return (i["close"] >= i["hi24"] * PROBE_PROX24
-                and i["r24"] is not None and i["r24"] > r24_gate
+                and i["r24"] is not None
+                and i["r24"] > self._r24_gate(asset, PROBE_R24)
                 and i["r12"] is not None and i["r12"] > PROBE_R12
                 and ema_ok and i["close"] > i["es"]
                 and i["r96"] is not None and i["r96"] > R96_PROBE_MIN)
+
+    def ignition_ok(self, i, asset=None):
+        """Fast ignition path: a 6-bar acceleration burst at the 24-bar
+        high. The standard path's EMA-cross, 12-bar and 96-bar gates
+        lag ignition moves by one to two steps; a burst above 1.2% in
+        6 bars with price above EMA48, the fast EMA essentially at the
+        slow one and the 48/96-bar trends not deeply negative is the
+        same ignition signature on the fast timescale. The re-entry
+        guard applies unchanged."""
+        return (i["close"] >= i["hi24"] * IGN_PROX24
+                and i["r6"] is not None and i["r6"] > IGN_R6
+                and i["r12"] is not None and i["r12"] > IGN_R12
+                and i["r24"] is not None
+                and i["r24"] > self._r24_gate(asset, IGN_R24)
+                and i["close"] > i["es"]
+                and i["ef"] >= i["es"] * IGN_EF_TOL
+                and i["r48"] is not None and i["r48"] > IGN_R48_MIN
+                and i["r96"] is not None and i["r96"] > IGN_R96_MIN)
+
+    def probe_ok(self, i, asset=None):
+        return self.standard_probe_ok(i, asset) or self.ignition_ok(i, asset)
 
     @staticmethod
     def regime_ok(i):
@@ -294,6 +354,8 @@ class Strategy:
         bot.entry_px.pop(asset, None)
         bot.full.pop(asset, None)
         bot.is_dip.pop(asset, None)
+        bot.peak_r12.pop(asset, None)
+        bot.from_ign.pop(asset, None)
         loss = gain_now < 0
         if regime:
             bot.cool_until = bot.step + (1 if not loss else CD_REGIME_LOSS)
@@ -301,7 +363,7 @@ class Strategy:
             bot.cool_until = bot.step + CD_OFF + (LOSS_EXTRA if loss else 0)
         return {"action": "sell", "pct": 100}
 
-    def _enter(self, asset, pct, is_dip):
+    def _enter(self, asset, pct, is_dip, from_ign=False):
         bot = self.bot
         if not bot.decide_buy(asset, pct):
             return {"action": "hold"}
@@ -310,6 +372,7 @@ class Strategy:
         bot.entry_px[asset] = bot.closes[asset][-1]
         bot.full[asset] = not is_dip and pct >= TARGET_PCT
         bot.is_dip[asset] = is_dip
+        bot.from_ign[asset] = from_ign
         if is_dip:
             bot.full[asset] = True
         return {"action": "buy", "pct": pct}
@@ -342,12 +405,16 @@ class Strategy:
         ind = info[asset]
 
         # Dip positions upgrade to momentum on a fresh breakout.
-        if held and bot.is_dip.get(asset) and self.fresh_ok(ind):
+        was_dip = bool(bot.is_dip.get(asset))
+        if held and was_dip and self.fresh_ok(ind):
             bot.is_dip[asset] = False
 
         # Exit rules for the held asset (decided on its own line).
         if held:
             xs = bot.closes[asset]
+            if ind["r12"] is not None:
+                bot.peak_r12[asset] = max(bot.peak_r12.get(asset, ind["r12"]),
+                                          ind["r12"])
             peak = max(bot.peak_since.get(asset, xs[-1]), xs[-1])
             bot.peak_since[asset] = peak
             trail = xs[-1] / peak - 1.0
@@ -378,8 +445,29 @@ class Strategy:
                               and gain_now > 0
                               and trail <= -EMA12_EXIT_TRAIL
                               and xs[-1] < ind["ef"])
+                # Momentum-decay exit: the same proven-but-not-winning
+                # band, one step earlier than the EMA12 break. When the
+                # leg's 12-bar momentum has fallen to 60% or less of
+                # its peak since entry (from a peak above 1.5%), price
+                # has retraced at least 0.6% and sits within 0.5%
+                # above EMA12, momentum has broken while the EMA cross
+                # still lags. Full three-asset breadth exempts the leg:
+                # a market-wide pause is not a leg failure. A position
+                # that was a dip at this line's start is exempt too —
+                # dip exits govern it until the upgrade has held.
+                peak_r12 = bot.peak_r12.get(asset)
+                decay_exit = (not was_dip
+                              and EMA12_EXIT_MIN_PEAK <= gain < WINNER_RUN_GAIN
+                              and gain_now > 0
+                              and trail <= -DECAY_TRAIL
+                              and peak_r12 is not None
+                              and peak_r12 > DECAY_R12_FLOOR
+                              and ind["r12"] is not None
+                              and ind["r12"] <= DECAY_RATIO * peak_r12
+                              and xs[-1] < ind["ef"] * (1 + DECAY_EMA_PROX)
+                              and self.breadth_count(info) < 3)
                 exit_now = (trail <= -st or xs[-1] < ind["es"]
-                            or r12_exit or ema12_exit
+                            or r12_exit or ema12_exit or decay_exit
                             or age >= MAX_HOLD or stall)
             else:
                 exit_now = (trail <= -PROBE_STOP or xs[-1] < ind["es"]
@@ -389,9 +477,18 @@ class Strategy:
             if exit_now:
                 return self._exit(asset, regime)
             # Pyramid a probe to ~100% (size capped by available BTC).
+            # Ignition-origin probes pyramid more strictly: only on a
+            # 0.3% gain or regime confirmation. A 6-bar burst that has
+            # not yet made money is the shape of a false ignition, so
+            # the 6-bar trigger alone never doubles an ignition probe.
             if not bot.full.get(asset) and not bot.is_dip.get(asset):
-                if (gain_now >= PYRAMID_GAIN or regime
-                        or (ind["r6"] is not None and ind["r6"] > PYRAMID_R6)):
+                if bot.from_ign.get(asset):
+                    pyr = gain_now >= IGN_PYRAMID_GAIN or regime
+                else:
+                    pyr = (gain_now >= PYRAMID_GAIN or regime
+                           or (ind["r6"] is not None
+                               and ind["r6"] > PYRAMID_R6))
+                if pyr:
                     e = bot.equity()
                     max_pct = int(bot.btc * 100 // e) if e > 0 else 0
                     need_pct = int(round((TARGET_PCT / 100 - bot.weight(asset)) * 100))
@@ -458,7 +555,9 @@ class Strategy:
                 if any(self.probe_ok(info[b], b)
                        and info[b]["fresh"] > ind["fresh"] for b in later):
                     return hold
-                return self._enter(asset, PROBE_SIZE, False)
+                via_ign = (self.ignition_ok(ind, asset)
+                           and not self.standard_probe_ok(ind, asset))
+                return self._enter(asset, PROBE_SIZE, False, from_ign=via_ign)
         return self._fallback(asset, info, hold)
 
     def _fallback(self, asset, info, hold):
