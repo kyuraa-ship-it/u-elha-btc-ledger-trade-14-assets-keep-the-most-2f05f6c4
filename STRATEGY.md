@@ -33,12 +33,28 @@ real rally arrives.
   the same signature on the fast timescale. Ignition probes pyramid
   only on a 0.3% gain or regime confirmation (never on the 6-bar
   trigger alone).
+- Pre-ignition candidate (out of regime, fastest path): close within
+  1.0% of the 24-bar high, 3-bar return above +1.5%, 6-bar return
+  above +1.0%, 12-bar return above +0.5%, 24-bar return above -0.5%,
+  48-bar return above -0.5%, 96-bar return above -3.0%, close above
+  EMA48, and EMA12 within 0.6% of EMA48 or above it. A 3-bar burst
+  above 1.5% is a per-bar intensity two and a half times the
+  ignition path's 6-bar threshold — the same ignition signature one
+  step before the lagging windows (12-bar, EMA cross, 96-bar) catch
+  up, so those gates sit one notch looser. Pre-ignition probes are
+  sized by confirmation: they enter at 40% (not 50%) and pyramid
+  only on a 0.5% gain or regime confirmation, because an entry a
+  step earlier is a step less proven and a false burst must not be
+  doubled before it has made half a percent.
 
 ## Position rules
 
 - One position at a time. Regime entries (breakout or dip) buy 100%.
-  Probes buy 50% and pyramid to ~100% once the probe gains 0.2%, its
-  6-bar return exceeds 0.5%, or the regime confirms; the pyramid
+  Probes buy 50% (pre-ignition probes 40%) and pyramid to ~100% once
+  the probe gains 0.2%, its 6-bar return exceeds 0.5%, or the regime
+  confirms — ignition-origin probes instead require a 0.3% gain and
+  pre-ignition probes a 0.5% gain (or regime confirmation in both
+  cases); the pyramid
   percentage is capped by the available BTC balance
   (`floor(btc * 100 / equity)`) so the order always fills instead of
   being rejected for overspending grown equity.
@@ -94,13 +110,13 @@ Measured by driving `main.py` line by line through a harness-faithful
 replica (fills at next opens before each step's first line, equity
 marked per line, score `floor(F * worst equity/peak ratio)`):
 
-- Final bot (v5): score 1.123383, final BTC 1.150986, worst drawdown
+- Final bot (v6): score 1.126392, final BTC 1.154069, worst drawdown
   2.40%, 7 filled trades. Two runs produce identical decisions; the bot
   also matches an independent step-level replica of the same strategy
-  decision-for-decision. (v4 scored 1.119455 and v3 1.115433; see the
-  round-3 and round-4 sections below for the revisions and their
-  measurements.)
-- Trades: RAY ignition probe 114→130, RAY ignition probe 227→251
+  decision-for-decision. (v5 scored 1.123383, v4 1.119455 and v3
+  1.115433; see the round-3, round-4 and round-5 sections below for
+  the revisions and their measurements.)
+- Trades: RAY ignition probe 114→130, RAY pre-ignition probe 225→251
   (exit on the tightened trailing stop), SOL dip-buy 254→end of
   window (held through a 12-bar momentum dip by the winner-run rule).
   The first 96 steps are chop (all assets within ±1.6% versus BTC)
@@ -112,17 +128,16 @@ marked per line, score `floor(F * worst equity/peak ratio)`):
   probe round trip; the breadth and 96-bar gates keep the bot flat
   through the decline).
 - Warmup segments (history from step 0, segment-scored): steps 0–96:
-  1.0000 (flat); 96–192: 1.0021; 192–288: 1.1143. Cold-start 96-step
+  1.0000 (flat); 96–192: 1.0021; 192–288: 1.1173. Cold-start 96-step
   slices score 1.0000 with zero trades because the 96-bar trend gate
   needs 97 bars of history — an artifact of slicing, disclosed here;
   the graded run starts at step 0 with full history accumulation.
 - Noise robustness: with every close jittered by a deterministic
-  ±0.15% hash noise (three seeds), the bot scores 1.1179 / 1.0685 /
-  1.1182 against 1.1174 / 1.0306 / 1.1085 for v4 on the same jittered
-  windows — v5 wins on all three seeds. At ±0.5% jitter (larger than
-  typical 15-minute moves) v5 scores 0.9214 against v4's 0.9352:
-  both versions degrade materially at that noise level and v5's
-  faster ignition entries degrade slightly more, disclosed here.
+  ±0.15% hash noise (three seeds), the bot scores 1.1199 / 1.0767 /
+  1.1193 against 1.1179 / 1.0685 / 1.1182 for v5 on the same jittered
+  windows — v6 wins on all three seeds. At ±0.5% jitter (larger than
+  typical 15-minute moves) v6 scores 0.9214, identical to v5: both
+  versions degrade materially at that noise level, disclosed here.
 - Controls on the same replica: passive SOL 20% scores 1.0013; the
   previous 40%-size breakout version scored 0.9826 (below passive —
   its sizing wasted the drawdown budget the score grants).
@@ -317,3 +332,101 @@ cooldown into a losing regime entry), and momentum-decay variants
 without the EMA-proximity condition or with a 0.8% trail (the former
 exits legs pausing above trend on synthetic windows; the latter
 never fires before the EMA12 exit it is meant to precede).
+
+## Round-5 revision (v6): pre-ignition entries with confirmation-scaled sizing
+
+Diagnosis of v5's remaining measured losses. Per-leg accounting
+(fill-to-fill, next-open): leg 1 (RAY 114→130) netted +1.96% against
+a +2.58% peak — the 0.62% give-back is the single step 129→130
+(-0.61%) that triggers the decay exit, so no close-based rule exits
+earlier; entering one step earlier (113) was worth +1.2% of leg but
+at step 113 price sat below EMA48 with a 6-bar return of +0.08% —
+the +1.21% jump at 114 has no close-based precursor and was not
+chased. Leg 2 (RAY 227→251) netted +9.78% against a +10.85% peak;
+its exit is likewise the first step of the turn. But leg 2's entry
+still lagged its burst: the 3-bar return printed +1.79% at step 225
+(6-bar +1.25%) while the ignition path's lagging gates (12-bar
++0.60% < 0.8%, EMA12 0.50% below EMA48, 96-bar -2.58% < -2.5%,
+proximity 0.9931 < 0.995) delayed entry to 227, paying +0.62% of
+leg for the wait (entry at 225: +10.20% fill-to-fill). The flat
+stretch 131–226 held no other generic leg (best forward 24-bar
+returns inside it all start at the leg-2 burst itself), rotation
+never bound (the held asset was the strongest in every leg), and
+the 2.40% drawdown is one step of SOL at 277 (-2.40%) inside a
+winner-run leg that recovered to +5.2% — exiting there was measured
+worse in round 4. The remaining generic loss was therefore entry
+lag on the fastest timescale, the same failure the ignition path
+fixed one timescale up.
+
+One mechanism family, confirmation-scaled pre-ignition:
+
+- **Pre-ignition entry path.** A probe also qualifies on a 3-bar
+  burst above +1.5% at the 24-bar high (within 1.0%), 6-bar return
+  above +1.0%, 12-bar return above +0.5%, 24-bar return above -0.5%,
+  48-bar return above -0.5%, 96-bar return above -3.0%, close above
+  EMA48 and EMA12 within 0.6% of EMA48. The burst threshold is set
+  by per-bar intensity (1.5% over 3 bars is two and a half times
+  the ignition path's 1.2% over 6), and each lagging-window gate
+  sits exactly one notch looser than the ignition path's, because
+  the burst itself is the confirmation those windows lag. The
+  re-entry guard applies unchanged. Leg 2 now enters at 225; leg 1
+  is unchanged (its burst was a single-bar jump with no 3-bar
+  precursor, correctly not anticipated).
+- **Confirmation-scaled sizing.** Pre-ignition probes enter at 40%
+  and pyramid only on a 0.5% gain or regime confirmation (ignition
+  probes: 50% and 0.3%). The first version of this path (50%,
+  0.3% pyramid proof) scored 1.127480 on practice but carried a
+  synthetic tail (worst window -0.0809 against v5): on
+  regime-switching windows, false 3-bar bursts that reached a 0.3%
+  gain doubled into full-size cascades. Requiring half a percent
+  of proven gain before doubling cut that tail to -0.0229 at a
+  practice cost of one pyramid step (228 instead of 227); the 40%
+  start caps what an unproven burst can lose before the probe
+  exits. Size 50% with the same 0.5% proof scored 1.126938 on
+  practice with synthetic differences statistically identical to
+  the 40% start (iid-regime -0.000208 vs -0.000201); the 40% start
+  was kept because it caps unproven exposure on the
+  least-confirmed entry path at a measured practice cost of
+  0.0005, inside the plateau noise of the size neighbors
+  (35%: 1.126117, 45%: 1.126666).
+
+Measured (same replica, driver-verified, two identical runs, replica
+decisions identical to the subprocess driver on practice and mirror):
+practice **1.126392** (F 1.154069, DD 2.40%, 7 trades) vs v5
+1.123383; mirror **0.981231** (unchanged — the mirrored leg's burst
+prints a 3-bar return of +1.21%, below the pre-ignition threshold,
+so the stress window is untouched); warmup segments [1.0000,
+**1.0021**, 1.1173] — the gain sits in the third segment where the
+leg-2 burst lives, segments 1–2 identical to v5. Jitter ±0.15%
+(seeds r2/r3/r4, driver subprocess): 1.1199 / 1.0767 / 1.1193 vs
+v5's 1.1179 / 1.0685 / 1.1182 (v6 wins 3/3); jitter ±0.5%: 0.9214,
+identical to v5. Synthetic regime-switching (200 windows, two
+generator families, exact replica): iid-regime mean difference vs
+v5 -0.000201 (SE 0.000237, win 8 / lose 13, worst -0.0229) and
+momentum-persistent -0.000029 (SE 0.000741, win 24 / lose 15, worst
+-0.0700) — statistically neutral in both families, disclosed here;
+the practice and jitter gains are not corroborated by a synthetic
+mean gain, only by the absence of a synthetic regression beyond
+noise. Plateau: 17 of 20 one-step neighbors of the new parameters
+within ±0.003 of 1.126392 with mirror ≥0.9808 and segment-min
+≥0.999; the three exceptions (12-bar gate 0.7%, EMA tolerance
+0.996, 96-bar gate -2.0%) do not collapse — each reverts to the v5
+entry timing and scores exactly v5's 1.123383.
+
+Rejected after measurement this round: a continuation re-entry
+after profitable exits (1.098358, segment-min 0.9658 — the second
+push after leg 1 is chop that pyramids into a stop-out); faster
+ignition pyramids on a 0.1% gain (1.127381 practice but synthetic
+iid-regime -0.000870 with t=-2.41 — doubling sooner helps the
+practice legs and hurts false ignitions); probe sizes 60/70%
+(1.124271 / 1.125158, synthetic-neutral but a pure sizing change
+with a cliff at 80%, where the pyramid percentage falls below the
+20% minimum order and positions strand at probe size into probe
+exits, 1.049870); a failed-leg exit for unproven full positions
+(mirror 0.9538 — the earlier exit again frees a cooldown into the
+mirrored window's losing regime entry); a winner-band decay exit
+for 4–8% peak gains (1.101164 — exits the SOL leg at 272 and
+forfeits its recovery); pre-ignition variants with a 1-bar
+confirmation filter (synthetic iid-regime -0.000317, no practice
+change) and with a failed-burst probe exit (-0.001082 — freed
+cooldowns cascade on synthetic windows).

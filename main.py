@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""BTC Ledger bot (btc-ledger/v5): breadth-regime momentum rotation vs BTC.
+"""BTC Ledger bot (btc-ledger/v6): breadth-regime momentum rotation vs BTC.
 
 Reads one JSON candle line per asset on stdin (ETH, SOL, RAY per 15m step,
 prices in pBTC per unit), answers exactly one JSON decision per line.
@@ -31,7 +31,22 @@ concentrated momentum only when the market confirms it, and caps drawdown:
     entries. Ignition probes pyramid more strictly — only on a 0.3%
     gain or regime confirmation, never on the 6-bar trigger alone —
     because a burst that has not yet made money is exactly the shape
-    of a false ignition.
+    of a false ignition. A third, pre-ignition path probes one step
+    earlier still, on a 3-bar acceleration burst above 1.5% (a
+    per-bar intensity two and a half times the ignition path's)
+    with the 6-bar return above 1.0%: by the time the 6-bar burst
+    prints, the leg has often already moved a further half percent,
+    while a 3-bar burst of that intensity at the 24-bar high is the
+    same ignition signature measured before the lagging 12-bar,
+    EMA-cross and 96-bar windows catch up, so those gates sit one
+    notch looser (12-bar return above 0.5%, EMA12 within 0.6% of
+    EMA48, 96-bar return above -3.0%, close within 1.0% of the
+    24-bar high). Earlier means less confirmed, so pre-ignition
+    probes are sized by confirmation: they enter at 40% instead of
+    50% and pyramid only on a 0.5% gain or regime confirmation.
+    A false burst that never proves half a percent of gain is
+    carried at 40% to the probe exits instead of being doubled
+    into a full-size stop-out.
   - Exits: trailing stop 2.6% from the peak close since entry, tightening
     to 0.8% after an 8% gain; close below EMA48; 12-bar momentum collapse;
     stalled-trade exit. A full position that has proven at least a 1%
@@ -116,6 +131,16 @@ IGN_EF_TOL = 0.997
 IGN_R96_MIN = -0.025
 IGN_R48_MIN = -0.005
 IGN_PYRAMID_GAIN = 0.003
+PRE_PROX24 = 0.990
+PRE_R3 = 0.015
+PRE_R6 = 0.010
+PRE_R12 = 0.005
+PRE_R24 = -0.005
+PRE_EF_TOL = 0.994
+PRE_R48_MIN = -0.005
+PRE_R96_MIN = -0.030
+PRE_SIZE = 40
+PRE_PYRAMID_GAIN = 0.005
 DECAY_TRAIL = 0.006
 DECAY_RATIO = 0.6
 DECAY_R12_FLOOR = 0.015
@@ -148,6 +173,7 @@ class Bot:
         self.fallback_done = False
         self.peak_r12 = {}         # peak 12-bar return since entry (held)
         self.from_ign = {}         # position entered via the ignition path
+        self.from_pre = {}         # position entered via the pre-ignition path
 
     # ----- ledger mirror -----
     def equity(self):
@@ -241,6 +267,7 @@ class Strategy:
         return {
             "ef": ef, "es": es, "close": xs[-1],
             "hi24": max(xs[-24:]), "hi48": max(xs[-48:]),
+            "r3": ret_n(xs, 3),
             "r6": ret_n(xs, 6), "r12": r12, "r24": r24,
             "r48": ret_n(xs, 48), "r96": ret_n(xs, 96),
             "fresh": (r12 or 0.0) + (r24 or 0.0),
@@ -304,8 +331,34 @@ class Strategy:
                 and i["r48"] is not None and i["r48"] > IGN_R48_MIN
                 and i["r96"] is not None and i["r96"] > IGN_R96_MIN)
 
+    def pre_ignition_ok(self, i, asset=None):
+        """Pre-ignition path: a 3-bar acceleration burst above 1.5% at
+        the 24-bar high. The burst's per-bar intensity is two and a
+        half times the ignition path's 6-bar threshold, so it is the
+        same ignition signature measured before the lagging windows
+        catch up: the 12-bar, EMA-cross, proximity and 96-bar gates
+        sit one notch looser than the ignition path's, while the
+        6-bar return must still confirm above 1.0% and the 48-bar
+        trend must not be deeply negative. The re-entry guard applies
+        unchanged. Pre-ignition entries are sized by confirmation
+        (40%, pyramid only on a 0.5% gain or regime confirmation):
+        entering a step earlier is worth less if a false burst is
+        doubled at full size before it has proved anything."""
+        return (i["close"] >= i["hi24"] * PRE_PROX24
+                and i["r3"] is not None and i["r3"] > PRE_R3
+                and i["r6"] is not None and i["r6"] > PRE_R6
+                and i["r12"] is not None and i["r12"] > PRE_R12
+                and i["r24"] is not None
+                and i["r24"] > self._r24_gate(asset, PRE_R24)
+                and i["close"] > i["es"]
+                and i["ef"] >= i["es"] * PRE_EF_TOL
+                and i["r48"] is not None and i["r48"] > PRE_R48_MIN
+                and i["r96"] is not None and i["r96"] > PRE_R96_MIN)
+
     def probe_ok(self, i, asset=None):
-        return self.standard_probe_ok(i, asset) or self.ignition_ok(i, asset)
+        return (self.standard_probe_ok(i, asset)
+                or self.ignition_ok(i, asset)
+                or self.pre_ignition_ok(i, asset))
 
     @staticmethod
     def regime_ok(i):
@@ -356,6 +409,7 @@ class Strategy:
         bot.is_dip.pop(asset, None)
         bot.peak_r12.pop(asset, None)
         bot.from_ign.pop(asset, None)
+        bot.from_pre.pop(asset, None)
         loss = gain_now < 0
         if regime:
             bot.cool_until = bot.step + (1 if not loss else CD_REGIME_LOSS)
@@ -363,7 +417,7 @@ class Strategy:
             bot.cool_until = bot.step + CD_OFF + (LOSS_EXTRA if loss else 0)
         return {"action": "sell", "pct": 100}
 
-    def _enter(self, asset, pct, is_dip, from_ign=False):
+    def _enter(self, asset, pct, is_dip, from_ign=False, from_pre=False):
         bot = self.bot
         if not bot.decide_buy(asset, pct):
             return {"action": "hold"}
@@ -373,6 +427,7 @@ class Strategy:
         bot.full[asset] = not is_dip and pct >= TARGET_PCT
         bot.is_dip[asset] = is_dip
         bot.from_ign[asset] = from_ign
+        bot.from_pre[asset] = from_pre
         if is_dip:
             bot.full[asset] = True
         return {"action": "buy", "pct": pct}
@@ -481,8 +536,16 @@ class Strategy:
             # 0.3% gain or regime confirmation. A 6-bar burst that has
             # not yet made money is the shape of a false ignition, so
             # the 6-bar trigger alone never doubles an ignition probe.
+            # Pre-ignition probes, entered a step earlier on a 3-bar
+            # burst, must prove more: a 0.5% gain or regime
+            # confirmation. The stricter proof is what pays for the
+            # earlier entry — false 3-bar bursts rarely reach half a
+            # percent of gain, so they stay at 40% into the probe
+            # exits instead of cascading at full size.
             if not bot.full.get(asset) and not bot.is_dip.get(asset):
-                if bot.from_ign.get(asset):
+                if bot.from_pre.get(asset):
+                    pyr = gain_now >= PRE_PYRAMID_GAIN or regime
+                elif bot.from_ign.get(asset):
                     pyr = gain_now >= IGN_PYRAMID_GAIN or regime
                 else:
                     pyr = (gain_now >= PYRAMID_GAIN or regime
@@ -557,7 +620,17 @@ class Strategy:
                     return hold
                 via_ign = (self.ignition_ok(ind, asset)
                            and not self.standard_probe_ok(ind, asset))
-                return self._enter(asset, PROBE_SIZE, False, from_ign=via_ign)
+                via_pre = (not via_ign
+                           and not self.standard_probe_ok(ind, asset)
+                           and self.pre_ignition_ok(ind, asset))
+                # Confirmation-scaled sizing: a pre-ignition entry is
+                # a step earlier and a step less confirmed than an
+                # ignition entry, so it starts at 40% and must prove
+                # a 0.5% gain before pyramiding (see pyramid rules).
+                size = PRE_SIZE if via_pre else PROBE_SIZE
+                return self._enter(asset, size, False,
+                                   from_ign=via_ign or via_pre,
+                                   from_pre=via_pre)
         return self._fallback(asset, info, hold)
 
     def _fallback(self, asset, info, hold):
